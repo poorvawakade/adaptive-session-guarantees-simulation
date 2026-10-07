@@ -1,138 +1,154 @@
 import csv
 import matplotlib.pyplot as plt
+import numpy as np
 
-def load_summary(filename="results/summary.csv"):
+def load_aggregated_results(filename="results/summary_aggregated.csv"):
     rows = []
-    with open(filename, "r") as f:
+    with open(filename, mode="r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
+            # Convert numeric fields
+            for key in row:
+                if key == "policy":
+                    continue
+                try:
+                    row[key] = float(row[key])
+                except ValueError:
+                    pass
             rows.append(row)
     return rows
 
-def prepare_data(rows):
-    # Sort configs by migration_prob
-    configs = sorted(
-        list(set((r["config"], float(r["migration_prob"])) for r in rows)),
-        key=lambda x: x[1]
-    )
-    config_names = [c[0] for c in configs]
-    migration_probs = [c[1] for c in configs]
+def plot_latency_vs_migration(rows):
+    policies = ["strong", "adaptive"]
+    colors = {"strong": "red", "adaptive": "green"}
+    labels = {"strong": "Strong", "adaptive": "Adaptive"}
 
-    fixed_lats = []
-    adaptive_lats = []
-    fixed_oh = []
-    adaptive_oh = []
+    plt.figure()
+    for pol in policies:
+        data_pol = [r for r in rows if r["policy"] == pol]
+        probs = sorted(set(r["migration_prob"] for r in data_pol))
+        means = []
+        ci_low = []
+        ci_high = []
 
-    for cfg in config_names:
-        for r in rows:
-            if r["config"] == cfg and r["policy"] == "fixed_strong":
-                fixed_lats.append(float(r["avg_latency"]))
-                fixed_oh.append(float(r["avg_overhead"]))
-            elif r["config"] == cfg and r["policy"] == "adaptive":
-                adaptive_lats.append(float(r["avg_latency"]))
-                adaptive_oh.append(float(r["avg_overhead"]))
+        for p in probs:
+            r = next(row for row in data_pol if row["migration_prob"] == p)
+            means.append(r["avg_latency_mean"])
+            ci_low.append(r["avg_latency_mean"] - r["avg_latency_ci_low"])
+            ci_high.append(r["avg_latency_ci_high"] - r["avg_latency_mean"])
 
-    return config_names, migration_probs, fixed_lats, adaptive_lats, fixed_oh, adaptive_oh
+        plt.errorbar(
+            probs, means,
+            yerr=[ci_low, ci_high],
+            fmt="-o",
+            capsize=4,
+            label=labels[pol],
+            color=colors[pol]
+        )
 
-def plot_latency_bar(config_names, fixed_lats, adaptive_lats):
-    x = range(len(config_names))
-    width = 0.35
-
-    plt.figure(figsize=(6, 4))
-    plt.bar([i - width/2 for i in x], fixed_lats, width, label="Fixed Strong")
-    plt.bar([i + width/2 for i in x], adaptive_lats, width, label="Adaptive")
-
-    plt.xticks(x, config_names)
-    plt.xlabel("Configuration (migration rate)")
-    plt.ylabel("Average Latency")
-    plt.title("Average Latency: Fixed Strong vs Adaptive")
+    plt.xlabel("Migration probability")
+    plt.ylabel("Average latency (time units)")
+    plt.title("Average latency vs migration probability")
     plt.legend()
-    plt.tight_layout()
-    plt.savefig("results/latency_comparison_bar.png")
-    plt.show()
+    plt.grid(True, linestyle="--", alpha=0.3)
+    plt.savefig("results/latency_vs_migration.png", dpi=300)
+    plt.close()
 
-def plot_overhead_bar(config_names, fixed_oh, adaptive_oh):
-    x = range(len(config_names))
-    width = 0.35
+def plot_overhead_vs_migration(rows):
+    policies = ["strong", "adaptive"]
+    colors = {"strong": "red", "adaptive": "green"}
+    labels = {"strong": "Strong", "adaptive": "Adaptive"}
 
-    plt.figure(figsize=(6, 4))
-    plt.bar([i - width/2 for i in x], fixed_oh, width, label="Fixed Strong")
-    plt.bar([i + width/2 for i in x], adaptive_oh, width, label="Adaptive")
+    plt.figure()
+    for pol in policies:
+        data_pol = [r for r in rows if r["policy"] == pol]
+        probs = sorted(set(r["migration_prob"] for r in data_pol))
+        means = []
+        ci_low = []
+        ci_high = []
 
-    plt.xticks(x, config_names)
-    plt.xlabel("Configuration (migration rate)")
-    plt.ylabel("Average Overhead")
-    plt.title("Average Overhead: Fixed Strong vs Adaptive")
+        for p in probs:
+            r = next(row for row in data_pol if row["migration_prob"] == p)
+            means.append(r["avg_overhead_mean"])
+            ci_low.append(r["avg_overhead_mean"] - r["avg_overhead_ci_low"])
+            ci_high.append(r["avg_overhead_ci_high"] - r["avg_overhead_mean"])
+
+        plt.errorbar(
+            probs, means,
+            yerr=[ci_low, ci_high],
+            fmt="-o",
+            capsize=4,
+            label=labels[pol],
+            color=colors[pol]
+        )
+
+    plt.xlabel("Migration probability")
+    plt.ylabel("Average overhead (extra checks per request)")
+    plt.title("Average overhead vs migration probability")
     plt.legend()
-    plt.tight_layout()
-    plt.savefig("results/overhead_comparison_bar.png")
-    plt.show()
+    plt.grid(True, linestyle="--", alpha=0.3)
+    plt.savefig("results/overhead_vs_migration.png", dpi=300)
+    plt.close()
 
-def plot_latency_line(migration_probs, fixed_lats, adaptive_lats):
-    plt.figure(figsize=(6, 4))
-    plt.plot(migration_probs, fixed_lats, marker='o', label="Fixed Strong")
-    plt.plot(migration_probs, adaptive_lats, marker='s', label="Adaptive")
+def plot_latency_base_config(rows):
+    # Use migration_prob = 0.1 as base config
+    base_rows = [r for r in rows if r["migration_prob"] == 0.1]
+    policies = ["strong", "adaptive"]
+    colors = {"strong": "red", "adaptive": "green"}
+    labels = {"strong": "Strong", "adaptive": "Adaptive"}
 
-    plt.xlabel("Migration Probability")
-    plt.ylabel("Average Latency")
-    plt.title("Average Latency vs Migration Probability")
-    plt.legend()
-    plt.grid(True, linestyle='--', alpha=0.4)
-    plt.tight_layout()
-    plt.savefig("results/latency_vs_migration.png")
-    plt.show()
+    x = np.arange(len(policies))
 
-def plot_overhead_line(migration_probs, fixed_oh, adaptive_oh):
-    plt.figure(figsize=(6, 4))
-    plt.plot(migration_probs, fixed_oh, marker='o', label="Fixed Strong")
-    plt.plot(migration_probs, adaptive_oh, marker='s', label="Adaptive")
+    ci_low = []
+    ci_high = []
+    means = []
+    for p in policies:
+        r = next(row for row in base_rows if row["policy"] == p)
+        means.append(r["avg_latency_mean"])
+        ci_low.append(r["avg_latency_mean"] - r["avg_latency_ci_low"])
+        ci_high.append(r["avg_latency_ci_high"] - r["avg_latency_mean"])
 
-    plt.xlabel("Migration Probability")
-    plt.ylabel("Average Overhead")
-    plt.title("Average Overhead vs Migration Probability")
-    plt.legend()
-    plt.grid(True, linestyle='--', alpha=0.4)
-    plt.tight_layout()
-    plt.savefig("results/overhead_vs_migration.png")
-    plt.show()
+    plt.figure()
+    plt.bar(x, means, yerr=[ci_low, ci_high], capsize=4, color=[colors[p] for p in policies])
+    plt.xticks(x, [labels[p] for p in policies])
+    plt.ylabel("Average latency (time units)")
+    plt.title("Average latency (base configuration, 10% migration)")
+    plt.grid(True, linestyle="--", alpha=0.3, axis="y")
+    plt.savefig("results/latency_base_config.png", dpi=300)
+    plt.close()
 
-def plot_percentage_improvement(config_names, fixed_lats, adaptive_lats, fixed_oh, adaptive_oh):
-    lat_improvement = []
-    oh_improvement = []
+def plot_overhead_base_config(rows):
+    base_rows = [r for r in rows if r["migration_prob"] == 0.1]
+    policies = ["strong", "adaptive"]
+    colors = {"strong": "red", "adaptive": "green"}
+    labels = {"strong": "Strong", "adaptive": "Adaptive"}
 
-    for fl, al, fo, ao in zip(fixed_lats, adaptive_lats, fixed_oh, adaptive_oh):
-        lat_imp = (fl - al) / fl * 100 if fl > 0 else 0
-        oh_imp = (fo - ao) / fo * 100 if fo > 0 else 0
-        lat_improvement.append(lat_imp)
-        oh_improvement.append(oh_imp)
+    x = np.arange(len(policies))
 
-    x = range(len(config_names))
-    width = 0.35
+    ci_low = []
+    ci_high = []
+    means = []
+    for p in policies:
+        r = next(row for row in base_rows if row["policy"] == p)
+        means.append(r["avg_overhead_mean"])
+        ci_low.append(r["avg_overhead_mean"] - r["avg_overhead_ci_low"])
+        ci_high.append(r["avg_overhead_ci_high"] - r["avg_overhead_mean"])
 
-    plt.figure(figsize=(6, 4))
-    plt.bar([i - width/2 for i in x], lat_improvement, width, label="Latency Improvement (%)")
-    plt.bar([i + width/2 for i in x], oh_improvement, width, label="Overhead Improvement (%)")
-
-    plt.xticks(x, config_names)
-    plt.xlabel("Configuration (migration rate)")
-    plt.ylabel("Improvement (%)")
-    plt.title("Percentage Improvement of Adaptive over Fixed Strong")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig("results/percentage_improvement.png")
-    plt.show()
+    plt.figure()
+    plt.bar(x, means, yerr=[ci_low, ci_high], capsize=4, color=[colors[p] for p in policies])
+    plt.xticks(x, [labels[p] for p in policies])
+    plt.ylabel("Average overhead (extra checks per request)")
+    plt.title("Average overhead (base configuration, 10% migration)")
+    plt.grid(True, linestyle="--", alpha=0.3, axis="y")
+    plt.savefig("results/overhead_base_config.png", dpi=300)
+    plt.close()
 
 if __name__ == "__main__":
-    rows = load_summary()
-    config_names, migration_probs, fixed_lats, adaptive_lats, fixed_oh, adaptive_oh = prepare_data(rows)
+    rows = load_aggregated_results("results/summary_aggregated.csv")
 
-    # Bar charts
-    plot_latency_bar(config_names, fixed_lats, adaptive_lats)
-    plot_overhead_bar(config_names, fixed_oh, adaptive_oh)
+    plot_latency_base_config(rows)
+    plot_overhead_base_config(rows)
+    plot_latency_vs_migration(rows)
+    plot_overhead_vs_migration(rows)
 
-    # Line plots
-    plot_latency_line(migration_probs, fixed_lats, adaptive_lats)
-    plot_overhead_line(migration_probs, fixed_oh, adaptive_oh)
-
-    # Percentage improvement
-    plot_percentage_improvement(config_names, fixed_lats, adaptive_lats, fixed_oh, adaptive_oh)
+    print("Plots saved in results/ folder.")

@@ -1,79 +1,117 @@
+from simulator import DistributedStorageSimulator
 import random
 import csv
-from simulator import System, Client
 
-def run_experiment(num_nodes=4, num_clients=20, num_keys=10,
-                   num_requests=1000, read_ratio=0.8,
-                   migration_prob=0.1, policy='fixed_strong',
-                   result_file=None):
+def run_single_experiment(
+    num_nodes=4,
+    num_clients=20,
+    num_keys=10,
+    replication_factor=2,
+    num_requests=1000,
+    read_ratio=0.8,
+    migration_prob=0.1,
+    base_latency=1.0,
+    extra_latency=0.2,
+    threshold=1,
+    policies=None,
+    seed=None
+):
+    if seed is not None:
+        random.seed(seed)
 
-    system = System(num_nodes, num_keys, replication_factor=2)
-    clients = []
-    for c in range(num_clients):
-        pref = random.randint(0, num_nodes - 1)
-        clients.append(Client(c, pref, system.nodes))
+    if policies is None:
+        policies = ["weak", "strong", "adaptive"]
 
     results = []
 
-    for req_id in range(num_requests):
-        client = random.choice(clients)
+    for policy in policies:
+        sim = DistributedStorageSimulator(
+            num_nodes=num_nodes,
+            num_clients=num_clients,
+            num_keys=num_keys,
+            replication_factor=replication_factor,
+            base_latency=base_latency,
+            extra_latency=extra_latency,
+            threshold=threshold,
+            policy=policy
+        )
 
-        # possibly migrate
-        if random.random() < migration_prob:
-            old_pref = client.preferred_node
-            new_pref = random.randint(0, num_nodes - 1)
-            client.preferred_node = new_pref
+        for _ in range(num_requests):
+            client = random.choice(sim.clients)
+            key = random.randint(0, num_keys - 1)
 
-        key = random.randint(0, num_keys - 1)
-        op_type = 'read' if random.random() < read_ratio else 'write'
+            # Migration event
+            if random.random() < migration_prob:
+                new_node = random.randint(0, num_nodes - 1)
+                client.migrate(new_node)
+            else:
+                client.migrated = False
 
-        if policy == 'fixed_strong':
-            res = system.handle_request_fixed_strong(client, key, op_type)
-        elif policy == 'adaptive':
-            res = system.handle_request_adaptive(client, key, op_type)
-        else:
-            raise ValueError("Unknown policy")
+            if random.random() < read_ratio:
+                # Read
+                current_version = 0
+                if key in sim.key_replicas:
+                    rid = sim.key_replicas[key][0]
+                    result = sim.nodes[rid].read(key)
+                    if result is not None:
+                        current_version = result[1]
 
-        results.append(res)
+                sim.handle_read(client, key, policy_override=policy)
 
-    # compute averages
-    avg_latency = sum(r.latency for r in results) / len(results)
-    avg_overhead = sum(r.overhead for r in results) / len(results)
+            else:
+                # Write
+                current_version = 0
+                if key in sim.key_replicas:
+                    rid = sim.key_replicas[key][0]
+                    result = sim.nodes[rid].read(key)
+                    if result is not None:
+                        current_version = result[1]
 
-    if result_file:
-        # save detailed results to CSV
-        with open(result_file, 'w', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerow(['request_id', 'policy_used', 'latency', 'overhead'])
-            for i, r in enumerate(results):
-                writer.writerow([i, r.policy_used, r.latency, r.overhead])
+                new_version = current_version + 1
+                new_value = f"value_{new_version}"
+                sim.handle_write(client, key, new_value, new_version, policy_override=policy)
 
-    return avg_latency, avg_overhead
+        metrics = sim.get_metrics()
+        results.append({
+            "policy": policy,
+            "avg_latency": metrics["avg_latency"],
+            "avg_overhead": metrics["avg_overhead"],
+            "ryw_violation_rate": metrics["ryw_violation_rate"],
+            "mr_violation_rate": metrics["mr_violation_rate"],
+            "total_requests": metrics["total_requests"],
+        })
+
+    return results
 
 
-if __name__ == '__main__':
-    # Example: run two policies and print results
-    lat_fixed, oh_fixed = run_experiment(
+def save_results_to_csv(results, filename="results/results.csv"):
+    import os
+    os.makedirs("results", exist_ok=True)
+    if not results:
+        return
+    fieldnames = results[0].keys()
+    with open(filename, mode="w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(results)
+
+
+if __name__ == "__main__":
+    res = run_single_experiment(
         num_nodes=4,
         num_clients=20,
         num_keys=10,
+        replication_factor=2,
         num_requests=1000,
         read_ratio=0.8,
         migration_prob=0.1,
-        policy='fixed_strong',
-        result_file='results/fixed_strong.csv'
+        base_latency=1.0,
+        extra_latency=0.2,
+        threshold=1,
+        policies=["weak", "strong", "adaptive"],
+        seed=42
     )
-
-    lat_adaptive, oh_adaptive = run_experiment(
-        num_nodes=4,
-        num_clients=20,
-        num_keys=10,
-        num_requests=1000,
-        read_ratio=0.8,
-        migration_prob=0.1,
-        policy='adaptive',
-        result_file='results/adaptive.csv'
-    )
-
-    print("Fixed strong  -> avg latency:", round(lat_fixed, 3), "avg overhead:", round(oh_fixed, 3))
-    print("Adaptive      -> avg latency:", round(lat_adaptive, 3), "avg overhead:", round(oh_adaptive, 3))
+    save_results_to_csv(res)
+    print("Experiment completed. Results saved to results/results.csv")
+    for r in res:
+        print(r)

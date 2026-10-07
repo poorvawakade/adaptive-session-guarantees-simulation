@@ -1,0 +1,9 @@
+migration_prob,policy,avg_latency_mean,avg_latency_ci_low,avg_latency_ci_high,avg_overhead_mean,avg_overhead_ci_low,avg_overhead_ci_high,ryw_violation_rate_mean,ryw_violation_rate_ci_low,ryw_violation_rate_ci_high,mr_violation_rate_mean,mr_violation_rate_ci_low,mr_violation_rate_ci_high,n_runs
+0.1,strong,1.4,1.4,1.4,2,nan,nan,0,nan,nan,0,nan,nan,30
+0.1,adaptive,1.139013333,1.13534658,1.142680087,0.695066667,0.6767329,0.713400433,0.022834763,0.019224426,0.0264451,0,nan,nan,30
+0.2,strong,1.4,1.4,1.4,2,nan,nan,0,nan,nan,0,nan,nan,30
+0.2,adaptive,1.15864,1.155577322,1.161702678,0.7932,0.777886612,0.808513388,0.020400254,0.017538882,0.023261625,0,nan,nan,30
+0.3,strong,1.4,1.4,1.4,2,nan,nan,0,nan,nan,0,nan,nan,30
+0.3,adaptive,1.178746667,1.176259161,1.181234172,0.893733333,0.881295805,0.906170862,0.018195067,0.015864834,0.020525301,0,nan,nan,30
+0.4,strong,1.4,1.4,1.4,2,nan,nan,0,nan,nan,0,nan,nan,30
+0.4,adaptive,1.201386667,1.19808907,1.204684263,1.006933333,0.990445351,1.023421316,0.015258993,0.013114711,0.017403275,0,nan,nan,30

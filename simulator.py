@@ -1,147 +1,306 @@
 import random
 
-class RequestResult:
-    def __init__(self, latency, overhead, policy_used):
-        self.latency = latency
-        self.overhead = overhead
-        self.policy_used = policy_used
-
 
 class Node:
     def __init__(self, node_id):
         self.node_id = node_id
-        self.store = {}  # key -> (value, version)
+        self.store = {}
 
     def read(self, key):
-        if key in self.store:
-            value, version = self.store[key]
-            return value, version
-        return None, 0
+        return self.store.get(key)
 
-    def write(self, key, value, new_version):
-        self.store[key] = (value, new_version)
+    def write(self, key, value, version):
+        existing = self.store.get(key)
+        if existing is None or version >= existing[1]:
+            self.store[key] = (value, version)
 
 
 class Client:
-    def __init__(self, client_id, preferred_node, nodes):
+    def __init__(self, client_id, preferred_node):
         self.client_id = client_id
         self.preferred_node = preferred_node
-        self.nodes = nodes
-        self.last_write_version = {}  # key -> version
-        self.last_node = preferred_node
-        self.last_op = None          # 'read' or 'write'
-        self.last_op_key = None
+        self.migrated = False
+        self.last_written_version = {}
+        self.last_read_version = {}
+        self.last_operation = None
+        self.last_operation_key = None
 
-    def should_use_strong(self, key, op_type, migration_happened):
-        risk = 0
-        if migration_happened:
-            risk += 1
-        # read-after-write on same key
-        if (self.last_op == 'write' and op_type == 'read' and key == self.last_op_key):
-            risk += 1
-        threshold = 1
-        return risk >= threshold
+    def migrate(self, new_node):
+        self.migrated = new_node != self.preferred_node
+        self.preferred_node = new_node
+
+    def clear_migration_flag(self):
+        self.migrated = False
+
+    def risk_score(self, key, operation):
+        migration_risk = 1 if self.migrated else 0
+
+        read_after_write_risk = 0
+        if operation == "read":
+            if self.last_operation == "write" and self.last_operation_key == key:
+                read_after_write_risk = 1
+
+        session_write_risk = 1 if key in self.last_written_version else 0
+
+        return (
+            2 * migration_risk
+            + 2 * read_after_write_risk
+            + session_write_risk
+        )
+
+    def record_operation(self, operation, key):
+        self.last_operation = operation
+        self.last_operation_key = key
 
 
-class System:
-    def __init__(self, num_nodes, num_keys, replication_factor=2):
-        self.nodes = [Node(i) for i in range(num_nodes)]
+class DistributedStorageSimulator:
+    VALID_POLICIES = {"weak", "strong", "adaptive"}
+
+    def __init__(
+        self,
+        num_nodes=4,
+        num_clients=20,
+        num_keys=10,
+        replication_factor=2,
+        base_latency=1.0,
+        extra_latency=0.2,
+        threshold=1,
+        policy="adaptive",
+        seed=None
+    ):
+        if policy not in self.VALID_POLICIES:
+            raise ValueError(
+                f"Unknown policy '{policy}'. Choose weak, strong, or adaptive."
+            )
+
+        if seed is not None:
+            random.seed(seed)
+
+        self.num_nodes = num_nodes
+        self.num_clients = num_clients
         self.num_keys = num_keys
-        self.replication_factor = replication_factor
-        self.key_replicas = {}  # key -> list of node ids
-        self.assign_replicas()
+        self.replication_factor = min(replication_factor, num_nodes)
+        self.base_latency = base_latency
+        self.extra_latency = extra_latency
+        self.threshold = threshold
+        self.policy = policy
 
-    def assign_replicas(self):
-        num_nodes = len(self.nodes)
-        for k in range(self.num_keys):
-            # assign each key to replication_factor distinct nodes at random
-            replicas = random.sample(range(num_nodes), self.replication_factor)
-            self.key_replicas[k] = replicas
+        self.nodes = [Node(node_id) for node_id in range(num_nodes)]
+        self.clients = [
+            Client(
+                client_id=client_id,
+                preferred_node=random.randint(0, num_nodes - 1)
+            )
+            for client_id in range(num_clients)
+        ]
 
-    def handle_request_fixed_strong(self, client, key, op_type):
-        # Simple model:
-        # - each operation has a base delay
-        # - if we need to check/forward to another replica, add overhead
-        base_delay = 1.0
-        overhead = 0
+        self.key_replicas = {}
+        self.global_versions = {}
 
-        replicas = self.key_replicas[key]
-        preferred = client.preferred_node
+        for key in range(num_keys):
+            replicas = random.sample(
+                range(num_nodes),
+                self.replication_factor
+            )
 
-        if op_type == 'write':
-            # write: increment version and write to all replicas
-            # get current max version among replicas
-            max_ver = 0
-            for nid in replicas:
-                _, ver = self.nodes[nid].read(key)
-                if ver is not None and ver > max_ver:
-                    max_ver = ver
-            new_ver = max_ver + 1
+            self.key_replicas[key] = replicas
+            self.global_versions[key] = 0
 
-            # write to all replicas (simple, no failure)
-            for nid in replicas:
-                self.nodes[nid].write(key, random.random(), new_ver)
+            # Every node gets the initial version of every key.
+            # Later, Weak writes update only the preferred node.
+            for node in self.nodes:
+                node.write(
+                    key=key,
+                    value=f"initial_value_{key}",
+                    version=0
+                )
 
-            # update client's last_write_version
-            client.last_write_version[key] = new_ver
-            latency = base_delay + len(replicas) * 0.2  # simple model
+        self.latencies = []
+        self.extra_checks_list = []
 
-        else:  # read
-            # ensure client sees at least its last written version (RYW-like)
-            required_ver = client.last_write_version.get(key, 0)
+        self.total_reads = 0
+        self.ryw_violations = 0
+        self.mr_violations = 0
 
-            # try preferred node first
-            value, ver = self.nodes[preferred].read(key)
-            if ver is None:
-                ver = 0
-            if ver < required_ver:
-                # need to contact another replica that might have newer version
-                overhead += 1
-                # simple: pick another replica
-                other = [nid for nid in replicas if nid != preferred][0]
-                value, ver = self.nodes[other].read(key)
+        self.policy_counts = {
+            "weak_path": 0,
+            "strong_path": 0
+        }
 
-            latency = base_delay + overhead * 0.5
+    def _replicas_for_key(self, key):
+        return self.key_replicas[key]
 
-        return RequestResult(latency, overhead, 'fixed_strong')
+    def _weak_read(self, client, key):
+        preferred_node = self.nodes[client.preferred_node]
+        result = preferred_node.read(key)
 
-    def handle_request_adaptive(self, client, key, op_type):
-        # Check if client “migrated” (changed preferred node since last request)
-        migration_happened = (client.preferred_node != client.last_node)
-        use_strong = client.should_use_strong(key, op_type, migration_happened)
+        if result is None:
+            return None, 0
 
-        if use_strong:
-            res = self.handle_request_fixed_strong(client, key, op_type)
-            res.policy_used = 'adaptive_strong'
+        value, version = result
+        return value, version
+
+    def _strong_read(self, key):
+        latest_value = None
+        latest_version = -1
+        extra_checks = 0
+
+        for replica_id in self._replicas_for_key(key):
+            extra_checks += 1
+            result = self.nodes[replica_id].read(key)
+
+            if result is not None:
+                value, version = result
+                if version > latest_version:
+                    latest_value = value
+                    latest_version = version
+
+        if latest_value is None:
+            return None, 0, extra_checks
+
+        return latest_value, latest_version, extra_checks
+
+    def _choose_execution_mode(self, client, key, operation, selected_policy):
+        if selected_policy == "weak":
+            return "weak"
+
+        if selected_policy == "strong":
+            return "strong"
+
+        risk = client.risk_score(key, operation)
+
+        if risk >= self.threshold:
+            return "strong"
+
+        return "weak"
+
+    def _record_read_consistency(self, client, key, returned_version):
+        previous_written_version = client.last_written_version.get(key)
+        previous_read_version = client.last_read_version.get(key)
+
+        self.total_reads += 1
+
+        if (
+            previous_written_version is not None
+            and returned_version < previous_written_version
+        ):
+            self.ryw_violations += 1
+
+        if (
+            previous_read_version is not None
+            and returned_version < previous_read_version
+        ):
+            self.mr_violations += 1
+
+        if previous_read_version is None:
+            client.last_read_version[key] = returned_version
         else:
-            # weak policy: simple, no version checks
-            base_delay = 1.0
-            overhead = 0
-            replicas = self.key_replicas[key]
-            preferred = client.preferred_node
+            client.last_read_version[key] = max(
+                previous_read_version,
+                returned_version
+            )
 
-            if op_type == 'write':
-                # write to all replicas with simple version increment
-                max_ver = 0
-                for nid in replicas:
-                    _, ver = self.nodes[nid].read(key)
-                    if ver is not None and ver > max_ver:
-                        max_ver = ver
-                new_ver = max_ver + 1
-                for nid in replicas:
-                    self.nodes[nid].write(key, random.random(), new_ver)
-                client.last_write_version[key] = new_ver
-                latency = base_delay + len(replicas) * 0.2
-            else:  # read
-                # just read from preferred, no checks
-                value, ver = self.nodes[preferred].read(key)
-                latency = base_delay
+    def handle_read(self, client, key, policy_override=None):
+        selected_policy = policy_override or self.policy
+        execution_mode = self._choose_execution_mode(
+            client, key, "read", selected_policy
+        )
 
-            res = RequestResult(latency, overhead, 'adaptive_weak')
+        latency = self.base_latency
+        extra_checks = 0
 
-        # update client state
-        client.last_node = client.preferred_node
-        client.last_op = op_type
-        client.last_op_key = key
+        if execution_mode == "weak":
+            self.policy_counts["weak_path"] += 1
+            value, version = self._weak_read(client, key)
+        else:
+            self.policy_counts["strong_path"] += 1
+            value, version, extra_checks = self._strong_read(key)
+            latency += extra_checks * self.extra_latency
 
-        return res
+        self._record_read_consistency(client, key, version)
+
+        client.record_operation("read", key)
+
+        self.latencies.append(latency)
+        self.extra_checks_list.append(extra_checks)
+
+        return value, version, latency, extra_checks, execution_mode
+
+    def handle_write(self, client, key, value=None, version=None, policy_override=None):
+        selected_policy = policy_override or self.policy
+        execution_mode = self._choose_execution_mode(
+            client, key, "write", selected_policy
+        )
+
+        if version is None:
+            self.global_versions[key] += 1
+            version = self.global_versions[key]
+        else:
+            self.global_versions[key] = max(self.global_versions[key], version)
+
+        if value is None:
+            value = f"value_{key}_v{version}"
+
+        latency = self.base_latency
+        extra_checks = 0
+
+        if execution_mode == "weak":
+            self.policy_counts["weak_path"] += 1
+            preferred_node = self.nodes[client.preferred_node]
+            preferred_node.write(key, value, version)
+        else:
+            self.policy_counts["strong_path"] += 1
+
+            for replica_id in self._replicas_for_key(key):
+                extra_checks += 1
+                self.nodes[replica_id].write(key, value, version)
+
+            latency += extra_checks * self.extra_latency
+
+        client.last_written_version[key] = version
+        client.record_operation("write", key)
+
+        self.latencies.append(latency)
+        self.extra_checks_list.append(extra_checks)
+
+        return latency, extra_checks, execution_mode
+
+    def get_metrics(self):
+        total_requests = len(self.latencies)
+
+        avg_latency = (
+            sum(self.latencies) / total_requests
+            if total_requests > 0
+            else 0.0
+        )
+
+        avg_overhead = (
+            sum(self.extra_checks_list) / total_requests
+            if total_requests > 0
+            else 0.0
+        )
+
+        ryw_violation_rate = (
+            self.ryw_violations / self.total_reads
+            if self.total_reads > 0
+            else 0.0
+        )
+
+        mr_violation_rate = (
+            self.mr_violations / self.total_reads
+            if self.total_reads > 0
+            else 0.0
+        )
+
+        return {
+            "avg_latency": avg_latency,
+            "avg_overhead": avg_overhead,
+            "ryw_violation_rate": ryw_violation_rate,
+            "mr_violation_rate": mr_violation_rate,
+            "ryw_violations": self.ryw_violations,
+            "mr_violations": self.mr_violations,
+            "total_reads": self.total_reads,
+            "total_requests": total_requests,
+            "weak_path_requests": self.policy_counts["weak_path"],
+            "strong_path_requests": self.policy_counts["strong_path"]
+        }
