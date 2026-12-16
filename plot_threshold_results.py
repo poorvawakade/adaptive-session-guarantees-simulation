@@ -1,105 +1,239 @@
 import csv
-import os
+import math
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 
 
-INPUT_FILE = "results/summary_threshold_experiments.csv"
-OUTPUT_DIR = "results"
+PROJECT_DIR = Path(__file__).resolve().parent
+INPUT_FILE = PROJECT_DIR / "results" / "summary_threshold_experiments.csv"
+OUTPUT_DIR = PROJECT_DIR / "results"
+
+MIGRATION_PROB = 0.3
+EXPECTED_THRESHOLDS = [1, 2, 3, 4]
+ADAPTIVE_COLOR = "#ff7f0e"
+
+METRICS = [
+    (
+        "avg_latency",
+        "Average latency (time units)",
+        "Average latency versus adaptive threshold",
+        1,
+        "fig9_latency_vs_threshold",
+    ),
+    (
+        "avg_overhead",
+        "Average consistency overhead\n(checks/request)",
+        "Consistency overhead versus adaptive threshold",
+        1,
+        "fig10_overhead_vs_threshold",
+    ),
+    (
+        "ryw_violation_rate",
+        "RYW violation rate (%)",
+        "RYW violations versus adaptive threshold",
+        100,
+        "fig11_ryw_vs_threshold",
+    ),
+    (
+        "mr_violation_rate",
+        "MR violation rate (%)",
+        "MR violations versus adaptive threshold",
+        100,
+        "fig12_mr_vs_threshold",
+    ),
+]
+
+plt.rcParams.update({
+    "font.family": "DejaVu Sans",
+    "font.size": 12,
+    "axes.titlesize": 13,
+    "axes.labelsize": 12,
+    "xtick.labelsize": 11,
+    "ytick.labelsize": 11,
+    "legend.fontsize": 10,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "pdf.fonttype": 42,
+})
 
 
 def load_rows(filename):
+    required = {"threshold", "migration_prob", "n_runs"}
+
+    for metric, *_ in METRICS:
+        required.update({
+            f"{metric}_mean",
+            f"{metric}_ci_low",
+            f"{metric}_ci_high",
+        })
+
     rows = []
 
-    with open(filename, "r", encoding="utf-8") as file:
+    with filename.open("r", encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
 
-        for row in reader:
-            rows.append({
-                key: float(value)
-                for key, value in row.items()
-            })
+        missing = required - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"Missing CSV columns: {sorted(missing)}")
 
-    return rows
+        for line_number, row in enumerate(reader, start=2):
+            converted = {
+                key: float(row[key])
+                for key in required
+            }
+
+            if not all(
+                math.isfinite(value)
+                for value in converted.values()
+            ):
+                raise ValueError(
+                    f"Non-finite numeric value on line {line_number}"
+                )
+
+            rows.append(converted)
+
+    selected = [
+        row for row in rows
+        if math.isclose(
+            row["migration_prob"], MIGRATION_PROB, abs_tol=1e-9
+        )
+    ]
+
+    if not selected:
+        raise ValueError(
+            f"No rows found for migration probability {MIGRATION_PROB}"
+        )
+
+    return sorted(selected, key=lambda row: row["threshold"])
 
 
-def plot_threshold_metric(rows, metric, ylabel, title, filename):
-    rows = sorted(rows, key=lambda row: row["threshold"])
+def metric_values(row, metric, scale):
+    average = row[f"{metric}_mean"]
+    lower = row[f"{metric}_ci_low"]
+    upper = row[f"{metric}_ci_high"]
 
+    if lower > average + 1e-10 or upper < average - 1e-10:
+        raise ValueError(
+            f"Invalid CI for {metric} at T={row['threshold']:g}"
+        )
+
+    return (
+        average * scale,
+        max(0.0, average - lower) * scale,
+        max(0.0, upper - average) * scale,
+    )
+
+
+def validate_rows(rows):
     thresholds = [row["threshold"] for row in rows]
-    means = [row[f"{metric}_mean"] for row in rows]
 
-    lower_errors = [
-        row[f"{metric}_mean"] - row[f"{metric}_ci_low"]
+    if thresholds != EXPECTED_THRESHOLDS:
+        raise ValueError(
+            "Expected exactly one row for each threshold "
+            f"{EXPECTED_THRESHOLDS}; found {thresholds}"
+        )
+
+    if any(row["n_runs"] != 30 for row in rows):
+        raise ValueError("Expected 30 runs for every threshold.")
+
+    for row in rows:
+        for metric, _, _, scale, _ in METRICS:
+            metric_values(row, metric, scale)
+
+    print("\nAdaptive policy: migration = 30%; 30 runs")
+    print("T   Latency    Overhead    RYW (%)    MR (%)")
+
+    for row in rows:
+        print(
+            f"{row['threshold']:g}   "
+            f"{row['avg_latency_mean']:.6f}   "
+            f"{row['avg_overhead_mean']:.6f}    "
+            f"{100 * row['ryw_violation_rate_mean']:.4f}    "
+            f"{100 * row['mr_violation_rate_mean']:.4f}"
+        )
+
+
+def plot_threshold_metric(
+    rows, metric, ylabel, title, scale, filename_stem
+):
+    thresholds = [row["threshold"] for row in rows]
+    values = [
+        metric_values(row, metric, scale)
         for row in rows
     ]
 
-    upper_errors = [
-        row[f"{metric}_ci_high"] - row[f"{metric}_mean"]
-        for row in rows
-    ]
+    means = [value[0] for value in values]
+    lower_errors = [value[1] for value in values]
+    upper_errors = [value[2] for value in values]
 
-    plt.figure(figsize=(7, 5))
+    fig, ax = plt.subplots(figsize=(7.2, 5.2))
 
-    plt.errorbar(
+    ax.errorbar(
         thresholds,
         means,
         yerr=[lower_errors, upper_errors],
-        marker="o",
+        color=ADAPTIVE_COLOR,
+        marker="s",
+        linestyle="--",
+        label="Adaptive",
+        linewidth=1.8,
+        markersize=7,
         capsize=5,
-        linewidth=2,
-        color="#2ca02c"
+        capthick=1.2,
+        elinewidth=1.2,
     )
 
-    plt.xlabel("Threshold value (T)")
-    plt.ylabel(ylabel)
-    plt.title(title)
-    plt.xticks(thresholds)
-    plt.grid(linestyle="--", alpha=0.35)
-    plt.tight_layout()
+    ax.set_xlabel("Threshold T")
+    ax.set_ylabel(ylabel)
+    ax.set_title(title, pad=12)
 
-    plt.savefig(
-        os.path.join(OUTPUT_DIR, filename),
-        dpi=300
+    ax.set_xticks(EXPECTED_THRESHOLDS)
+    ax.set_xticklabels([
+        str(threshold) for threshold in EXPECTED_THRESHOLDS
+    ])
+
+    ax.set_xlim(0.8, 4.2)
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", linestyle="--", alpha=0.3)
+    ax.set_ylim(bottom=0)
+    ax.margins(y=0.15)
+    ax.legend(loc="best", frameon=True)
+
+    fig.text(
+        0.5,
+        0.015,
+        "Mean with 95% confidence intervals; "
+        "30 runs per threshold; migration = 30%",
+        ha="center",
+        fontsize=9,
     )
 
-    plt.close()
+    fig.tight_layout(rect=(0, 0.055, 1, 1))
+
+    for extension in ("png", "pdf"):
+        output_path = OUTPUT_DIR / f"{filename_stem}.{extension}"
+        fig.savefig(output_path, dpi=300, bbox_inches="tight")
+        print(f"Saved: {output_path.name}")
+
+    plt.close(fig)
 
 
 if __name__ == "__main__":
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     rows = load_rows(INPUT_FILE)
+    validate_rows(rows)
 
-    plot_threshold_metric(
-        rows,
-        metric="avg_latency",
-        ylabel="Average latency (time units)",
-        title="Latency versus adaptive threshold",
-        filename="fig9_latency_vs_threshold.png"
-    )
+    for metric, ylabel, title, scale, filename_stem in METRICS:
+        plot_threshold_metric(
+            rows,
+            metric,
+            ylabel,
+            title,
+            scale,
+            filename_stem,
+        )
 
-    plot_threshold_metric(
-        rows,
-        metric="avg_overhead",
-        ylabel="Average overhead (extra checks per request)",
-        title="Overhead versus adaptive threshold",
-        filename="fig10_overhead_vs_threshold.png"
-    )
-
-    plot_threshold_metric(
-        rows,
-        metric="ryw_violation_rate",
-        ylabel="RYW violation rate",
-        title="RYW violations versus adaptive threshold",
-        filename="fig11_ryw_vs_threshold.png"
-    )
-
-    plot_threshold_metric(
-        rows,
-        metric="mr_violation_rate",
-        ylabel="MR violation rate",
-        title="MR violations versus adaptive threshold",
-        filename="fig12_mr_vs_threshold.png"
-    )
-
-    print("Threshold graphs generated successfully in the results folder.")
+    print("\nCompleted: four PNG graphs and four PDF versions.")
+    print("CSV files and simulation code were not modified.")

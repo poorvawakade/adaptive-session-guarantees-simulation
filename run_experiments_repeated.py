@@ -237,3 +237,24 @@ if __name__ == "__main__":
         extra_latency=0.2,
         threshold=1
     )
+ADDITIONAL_CONFIGS = [
+    # Replication factor experiment
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.8},
+    {"replication_factor": 3, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.8},
+    {"replication_factor": 4, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.8},
+    
+    # Read ratio experiment
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.9},
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.8},
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.7},
+    
+    # Client count experiment
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.8},
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 40, "read_ratio": 0.8},
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 60, "read_ratio": 0.8},
+    
+    # Node count experiment
+    {"replication_factor": 2, "num_nodes": 4, "num_clients": 20, "read_ratio": 0.8},
+    {"replication_factor": 2, "num_nodes": 6, "num_clients": 20, "read_ratio": 0.8},
+    {"replication_factor": 2, "num_nodes": 8, "num_clients": 20, "read_ratio": 0.8},
+]    
